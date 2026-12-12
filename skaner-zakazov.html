@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Сканер заказов</title>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body {
+    font-family: -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
+    background:#111827; color:#f3f4f6; min-height:100vh;
+    display:flex; flex-direction:column; align-items:center;
+  }
+  header { width:100%; padding:14px 16px; background:#1f2937; display:flex; align-items:center; justify-content:space-between; }
+  header h1 { font-size:18px; font-weight:600; }
+  .container { width:100%; max-width:520px; padding:16px; flex:1; }
+  #reader { border-radius:14px; overflow:hidden; border:2px solid #374151; }
+  #reader video { border-radius:14px; }
+  #status { text-align:center; margin:12px 0; font-size:15px; color:#9ca3af; min-height:22px; }
+  .card {
+    background:#1f2937; border:1px solid #374151; border-radius:14px;
+    padding:16px; margin-top:12px; animation: pop .25s ease;
+  }
+  @keyframes pop { from { transform:scale(.96); opacity:0; } to { transform:scale(1); opacity:1; } }
+  .card h2 { font-size:16px; color:#93c5fd; margin-bottom:10px; word-break:break-all; }
+  .row { display:flex; justify-content:space-between; gap:12px; padding:7px 0; border-bottom:1px solid #374151; }
+  .row:last-child { border-bottom:none; }
+  .row .k { color:#9ca3af; font-size:14px; flex-shrink:0; }
+  .row .v { text-align:right; font-size:15px; font-weight:500; word-break:break-word; }
+  .phone-link { color:#60a5fa; text-decoration:none; }
+  .btn {
+    display:block; width:100%; margin-top:12px; padding:13px;
+    background:#2563eb; color:#fff; border:none; border-radius:10px;
+    font-size:16px; font-weight:600; cursor:pointer;
+  }
+  .btn.secondary { background:#374151; }
+  .btn:active { opacity:.8; }
+  .error { color:#fca5a5; }
+  .ok { color:#86efac; }
+  .history-item { padding:9px 12px; background:#1f2937; border-radius:10px; margin-bottom:8px; font-size:14px; display:flex; justify-content:space-between; cursor:pointer; }
+  .history-item span.meta { color:#9ca3af; font-size:12px; }
+  .hidden { display:none; }
+  .setup {
+    background:#7c2d12; border:1px solid #ea580c; border-radius:12px;
+    padding:14px; font-size:14px; line-height:1.5; margin-top:12px;
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>📦 Сканер заказов</h1>
+  <button class="btn secondary hidden" id="btn-rescan" style="width:auto;margin:0;padding:8px 14px;font-size:14px;">Сканировать</button>
+</header>
+<div class="container">
+  <div id="screen-scan">
+    <div id="reader"></div>
+    <div id="status">Наведите камеру на штрихкод</div>
+  </div>
+  <div id="screen-result" class="hidden"></div>
+  <div id="screen-history" class="hidden"></div>
+  <button class="btn" id="btn-history">История сканирований</button>
+</div>
+
+<script>
+// ================== НАСТРОЙКИ ==================
+// Вставьте сюда адрес веб-приложения Google Apps Script (получите на шаге 1 инструкции)
+const SCRIPT_URL = "ВСТАВЬТЕ_АДРЕС_СЮДА";
+
+// Время, в течение которого не реагируем на тот же штрихкод повторно (мс)
+const SAME_CODE_COOLDOWN = 2500;
+// ==============================================
+
+const readerDiv   = document.getElementById('reader');
+const statusDiv   = document.getElementById('status');
+const screenScan  = document.getElementById('screen-scan');
+const screenRes   = document.getElementById('screen-result');
+const screenHist  = document.getElementById('screen-history');
+const btnHistory  = document.getElementById('btn-history');
+const btnRescan   = document.getElementById('btn-rescan');
+
+let scanner = null;
+let scanning = false;
+let lastCode = '', lastTime = 0;
+let history = JSON.parse(localStorage.getItem('scan_history') || '[]');
+
+function startScanner() {
+  if (scanning) return;
+  screenRes.classList.add('hidden');
+  screenHist.classList.add('hidden');
+  screenScan.classList.remove('hidden');
+  btnRescan.classList.add('hidden');
+  statusDiv.className = '';
+  statusDiv.textContent = 'Запускаю камеру…';
+
+  scanner = new Html5Qrcode('reader');
+  Html5Qrcode.getCameras().then(cameras => {
+    // ищем заднюю камеру
+    let camId = cameras.length ? cameras[cameras.length-1].id : undefined;
+    scanner.start(
+      camId ? { deviceId: camId } : { facingMode: 'environment' },
+      { fps: 10, qrbox: { width: 280, height: 180 } },
+      onScan
+    ).then(() => {
+      scanning = true;
+      statusDiv.textContent = 'Наведите камеру на штрихкод';
+    }).catch(err => {
+      statusDiv.className = 'error';
+      statusDiv.textContent = 'Не удалось включить камеру: ' + err;
+    });
+  }).catch(err => {
+    statusDiv.className = 'error';
+    statusDiv.textContent = 'Нет доступа к камере. Разрешите доступ в настройках браузера.';
+  });
+}
+
+function stopScanner() {
+  if (scanner && scanning) {
+    scanner.stop().then(() => { scanner.clear(); }).catch(()=>{});
+    scanning = false;
+  }
+}
+
+function onScan(text) {
+  const now = Date.now();
+  if (text === lastCode && now - lastTime < SAME_CODE_COOLDOWN) return;
+  lastCode = text; lastTime = now;
+  stopScanner();
+  statusDiv.textContent = 'Ищу заказ «' + text + '»…';
+  lookup(text);
+}
+
+function lookup(code) {
+  if (!SCRIPT_URL || SCRIPT_URL === 'ВСТАВЬТЕ_АДРЕС_СЮДА') {
+    showSetup();
+    return;
+  }
+  fetch(SCRIPT_URL + '?code=' + encodeURIComponent(code))
+    .then(r => r.json())
+    .then(data => {
+      if (data.ok) showResult(code, data.order, data.matched_code, data.note);
+      else showError(code, data.error || 'Заказ не найден');
+    })
+    .catch(err => showError(code, 'Ошибка связи с таблицей: ' + err));
+}
+
+function linkify(v) {
+  const s = String(v);
+  const m = s.match(/[\+]?[\d\s\-\(\)]{10,}/);
+  if (m) {
+    const tel = m[0].replace(/[^\d\+]/g, '');
+    return s.replace(m[0], '<a class="phone-link" href="tel:' + tel + '">' + m[0] + '</a>');
+  }
+  return s;
+}
+
+function showResult(code, order, matchedCode, note) {
+  screenScan.classList.add('hidden');
+  screenHist.classList.add('hidden');
+  screenRes.classList.remove('hidden');
+  btnRescan.classList.remove('hidden');
+  let html = '<div class="card"><h2>✔ ' + (matchedCode && matchedCode !== code ? matchedCode : code) + '</h2>';
+  if (note) html += '<div class="row"><span class="k">Совпадение</span><span class="v">' + note + '</span></div>';
+  for (const k in order) {
+    if (k === 'код') continue;
+    html += '<div class="row"><span class="k">' + k + '</span><span class="v">' + linkify(order[k]) + '</span></div>';
+  }
+  html += '</div>';
+  screenRes.innerHTML = html;
+
+  history.unshift({ code: matchedCode || code, time: new Date().toLocaleTimeString('ru-RU'), order: order });
+  history = history.slice(0, 20);
+  localStorage.setItem('scan_history', JSON.stringify(history));
+}
+
+function showError(code, msg) {
+  screenScan.classList.add('hidden');
+  screenHist.classList.add('hidden');
+  screenRes.classList.remove('hidden');
+  btnRescan.classList.remove('hidden');
+  screenRes.innerHTML =
+    '<div class="card"><h2>⚠ ' + code + '</h2>' +
+    '<div class="row"><span class="k error">' + msg + '</span></div>' +
+    '<button class="btn secondary" onclick="startScanner()">Сканировать снова</button></div>';
+}
+
+function showSetup() {
+  screenScan.classList.add('hidden');
+  screenRes.classList.remove('hidden');
+  btnRescan.classList.remove('hidden');
+  screenRes.innerHTML =
+    '<div class="setup"><b>Приложение ещё не подключено к таблице.</b><br><br>' +
+    '1. Откройте Google Таблицу с заказами.<br>' +
+    '2. Меню <b>Расширения → Apps Script</b>.<br>' +
+    '3. Вставьте скрипт от Алисы, сохраните.<br>' +
+    '4. <b>Развернуть → Новое приложение</b> → доступ «Все».<br>' +
+    '5. Скопируйте адрес и вставьте его в файл вместо надписи<br><b>ВСТАВЬТЕ_АДРЕС_СЮДА</b> (в самом начале секции &lt;script&gt;).</div>';
+}
+
+btnHistory.addEventListener('click', () => {
+  const show = screenHist.classList.contains('hidden');
+  stopScanner();
+  screenScan.classList.add('hidden');
+  screenRes.classList.add('hidden');
+  screenHist.classList.toggle('hidden', !show);
+  btnHistory.textContent = show ? 'Скрыть историю' : 'История сканирований';
+  if (show) {
+    let html = '';
+    history.forEach((h, i) => {
+      const man = h.order['менеджер'] || h.order['Менеджер'] || '';
+      html += '<div class="history-item" onclick="lookup(\'' + h.code.replace(/'/g,"\\'") + '\')">' +
+              '<span>' + h.code + '</span><span class="meta">' + h.time + (man ? ' · ' + man : '') + '</span></div>';
+    });
+    screenHist.innerHTML = html || '<div style="text-align:center;color:#9ca3af;padding:20px;">Пока пусто</div>';
+  } else {
+    startScanner();
+  }
+});
+
+btnRescan.addEventListener('click', () => { startScanner(); });
+
+startScanner();
+</script>
+</body>
+</html>
